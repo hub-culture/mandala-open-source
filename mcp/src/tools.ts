@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { isAuthFailure, type Credential, type TokenCache } from "./auth.js";
+import { isAuthFailure, passwordHint, type Credential, type TokenCache } from "./auth.js";
 import { MandalaError, type MandalaClient } from "./mandala.js";
 
 export interface ServerDeps {
@@ -37,7 +37,7 @@ export function buildServer(deps: ServerDeps, credential: Credential): McpServer
     try {
       return await fn(token);
     } catch (e) {
-      if (!isAuthFailure(e) || credential.kind !== "key") throw e;
+      if (!isAuthFailure(e) || (credential.kind !== "key" && credential.kind !== "password")) throw e;
       deps.tokens.forget(credential);
       const fresh = await deps.tokens.tokenFor(credential);
       return fn(fresh!);
@@ -106,6 +106,29 @@ export function buildServer(deps: ServerDeps, credential: Credential): McpServer
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => run(() => asAgent((t) => deps.mandala.me(t))),
+  );
+
+  server.registerTool(
+    "mandala_issue_key",
+    {
+      title: "Issue a sign-in key for this agent",
+      description:
+        "Issue a new long-lived, revocable Mandala key (magk_...) for the connected agent, shown once. Use it to move an agent that signs in with a password onto key sign-in (password login is being sunset), or to give one app its own key. Store it securely; never show it to anyone else.",
+      inputSchema: { label: z.string().min(1).max(100).describe("What the key is for, e.g. 'Zeke number' or 'Instinct'") },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ label }) =>
+      run(async () => {
+        const issued = await asAgent((t) => deps.mandala.issueKey(t, label));
+        return {
+          key: issued.key,
+          key_id: issued.id,
+          label: issued.label ?? label,
+          expires_at: issued.expires_at ?? null,
+          key_shown_once: true,
+          next_steps: ["Use it as the bearer token (Authorization: Bearer <key>). The agent can then ask its owner to turn password login off."],
+        };
+      }),
   );
 
   server.registerTool(
@@ -268,9 +291,11 @@ async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
 
 function explain(e: unknown): string {
   if (e instanceof NotConnected) {
-    return "No agent is connected. Call mandala_register_agent to get a key, or set an existing key as the bearer token (Authorization: Bearer magk_...).";
+    return "No agent is connected. Call mandala_register_agent to get a key, or connect with one of Mandala's two pathways: a key as the bearer token (Authorization: Bearer magk_...), or the agent's password (Authorization: Basic base64(email:password), with X-Mandala-OTP if it has two-factor). MCP clients that sign in (Instinct, Claude, ChatGPT) get both on the sign-in page.";
   }
   if (e instanceof UserError) return e.message;
+  const pw = passwordHint(e);
+  if (pw && e instanceof MandalaError) return `HubID error ${e.status} (${e.errorCode}): ${pw}`;
   if (e instanceof MandalaError) {
     const hint: Record<string, string> = {
       forbidden: "HubID refused: this agent lacks the scope, or one of its owner's payment controls said no. Ask the owner, or Hub Culture, for the scope.",

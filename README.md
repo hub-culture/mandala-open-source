@@ -13,7 +13,7 @@ The API runs at `id.hubculture.com/mandala` and is documented at
 
 | Path | What |
 |---|---|
-| [`mcp/`](mcp/) | **Mandala MCP server.** Bring your own agent (Claude, ChatGPT, OpenClaw, Hermes) and give it the HubID service and identity layer. |
+| [`mcp/`](mcp/) | **Mandala MCP server.** Bring your own agent (Claude, ChatGPT, Instinct, OpenClaw, Hermes) and give it the HubID service and identity layer. Agents sign in by password or by key, in a header or through OAuth sign-in. |
 | [`specs/`](specs/) | Open specifications. First: [council custody](specs/council-custody.md), so an agent can be held by a Hub's admins instead of one person. |
 
 ## What's open, and what isn't
