@@ -103,6 +103,31 @@ export class MandalaClient {
     return this.call<NewAgent>("POST", "/mandala/key/token", { body: { key } });
   }
 
+  /**
+   * POST /mandala/auth: the legacy password login for agents. HubID applies the agent login policy:
+   * lockout after repeated failures, MFA (`otp`, once enrolled), device binding and the password
+   * sunset. It answers 401 `mfa_required` when a code is needed and `device_not_trusted` when the
+   * device must be trusted from another session; every other refusal is `invalid_credentials`.
+   */
+  passwordLogin(input: { email: string; password: string; otp?: string; device?: string }): Promise<NewAgent> {
+    const body: Record<string, string> = { email: input.email, password: input.password };
+    if (input.otp) body.otp = input.otp;
+    return this.call<NewAgent>("POST", "/mandala/auth", {
+      body,
+      headers: { "X-Mandala-Device": input.device ?? "mandala-mcp" },
+    });
+  }
+
+  /** POST /mandala/session/refresh: retire this token and get a new one for the same session. */
+  refreshSession(token: string): Promise<NewAgent> {
+    return this.call<NewAgent>("POST", "/mandala/session/refresh", { token, body: {} });
+  }
+
+  /** DELETE /mandala/v1/agent-keys/{id}: revoke one of this agent's keys, and every session it opened. */
+  revokeKey(token: string, keyId: number): Promise<unknown> {
+    return this.call("DELETE", `/mandala/v1/agent-keys/${keyId}`, { token, appKeys: true });
+  }
+
   /** GET /lineages/{agentId}: who answers for an agent, under which law. Public, for verifiers. */
   publicLineage(agentId: number): Promise<unknown> {
     return this.call("GET", `/lineages/${agentId}`, { appKeys: true });
@@ -200,7 +225,7 @@ export class MandalaClient {
     }
     if (!res.ok || json?.status === "error") {
       const retry = Number(res.headers.get("Retry-After"));
-      throw new MandalaError(errorText(json, res.status), res.status, json?.error_code ?? json?.error, Number.isFinite(retry) && retry > 0 ? retry : undefined);
+      throw new MandalaError(errorText(json, res.status), res.status, errorCodeOf(json), Number.isFinite(retry) && retry > 0 ? retry : undefined);
     }
     return (json && "data" in json ? json.data : json) as T;
   }
@@ -211,6 +236,22 @@ interface CallOpts {
   appKeys?: boolean;
   body?: unknown;
   headers?: Record<string, string>;
+}
+
+/**
+ * HubID's machine-readable code. Mandala routes send `error_code`; the login routes send
+ * `errors: { error: "mfa_required" }` (MandalaAgentMiddleware::loginError, AuthController::login).
+ */
+function errorCodeOf(json: Envelope<unknown> | undefined): string | undefined {
+  if (!json) return undefined;
+  if (json.error_code) return json.error_code;
+  if (json.error) return json.error;
+  const errs = json.errors;
+  if (errs && typeof errs === "object" && !Array.isArray(errs)) {
+    const e = (errs as Record<string, unknown>).error;
+    if (typeof e === "string") return e;
+  }
+  return undefined;
 }
 
 /** HubID has a few error shapes (envelope, `{error}`, `{message}`); turn any of them into one line. */
